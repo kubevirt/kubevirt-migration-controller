@@ -94,7 +94,12 @@ func (t *Task) offlineMigrateVM(ctx context.Context, planVM migrations.VirtualMa
 			return err
 		}
 		pvcObjectMeta := apiPVC.ObjectMeta
-		dv := t.createTargetDV(pvc, size, pvcObjectMeta.Labels, pvcObjectMeta.Annotations, ptr.To(planVM.SourcePVCs[i].Name))
+		// Only replicate VM ownership on the target DV if the source PVC was VM-owned.
+		var ownerVM *virtv1.VirtualMachine
+		if componenthelpers.HasVMOwnerRef(apiPVC) {
+			ownerVM = vm
+		}
+		dv := t.createTargetDV(ownerVM, pvc, size, pvcObjectMeta.Labels, pvcObjectMeta.Annotations, ptr.To(planVM.SourcePVCs[i].Name))
 		if err := t.Client.Create(ctx, dv); err != nil {
 			if !k8serrors.IsAlreadyExists(err) {
 				return err
@@ -129,7 +134,12 @@ func (t *Task) liveMigrateVM(ctx context.Context, planVM migrations.VirtualMachi
 			return err
 		} else {
 			pvcObjectMeta := apiPVC.ObjectMeta
-			dv := t.createTargetDV(pvc, size, pvcObjectMeta.Labels, pvcObjectMeta.Annotations, nil)
+			// Only replicate VM ownership on the target DV if the source PVC was VM-owned.
+			var ownerVM *virtv1.VirtualMachine
+			if componenthelpers.HasVMOwnerRef(apiPVC) {
+				ownerVM = vm
+			}
+			dv := t.createTargetDV(ownerVM, pvc, size, pvcObjectMeta.Labels, pvcObjectMeta.Annotations, nil)
 			if err := t.Client.Create(ctx, dv); err != nil {
 				if !k8serrors.IsAlreadyExists(err) {
 					return err
@@ -178,7 +188,10 @@ func (t *Task) determineDataVolumeSize(ctx context.Context, sourcePVC *corev1.Pe
 
 // createTargetDV builds a DataVolume for the target PVC. If sourcePVCName is nil or empty, the DV source is blank;
 // otherwise it clones from the named PVC in the owner namespace (for offline migration).
-func (t *Task) createTargetDV(pvc migrations.VirtualMachineStorageMigrationPlanTargetMigrationPVC, size resource.Quantity, labels, annotations map[string]string, sourcePVCName *string) *cdiv1.DataVolume {
+// When vm is non-nil (callers pass it only when the source PVC was VM-owned), the DV is given an owner reference
+// to the VM so the original VM ownership is preserved; otherwise external cleanup may delete the ownerless DV/PVC
+// causing data loss.
+func (t *Task) createTargetDV(vm *virtv1.VirtualMachine, pvc migrations.VirtualMachineStorageMigrationPlanTargetMigrationPVC, size resource.Quantity, labels, annotations map[string]string, sourcePVCName *string) *cdiv1.DataVolume {
 	targetPvc := pvc.DestinationPVC
 
 	cleanTargetAnnotations(annotations)
@@ -238,6 +251,17 @@ func (t *Task) createTargetDV(pvc migrations.VirtualMachineStorageMigrationPlanT
 	dv.Labels[migrations.VirtualMachineStorageMigrationUIDLabel] = string(t.Owner.UID)
 	dv.Labels[migrations.VirtualMachineStorageMigrationPlanLabel] = naming.GetName(t.Plan.Name, "mig", kvalidation.DNS1035LabelMaxLength)
 	dv.Labels[migrations.VirtualMachineStorageMigrationPlanUIDLabel] = string(t.Plan.UID)
+
+	// Own the DV by the VM, otherwise the DV has no owner at all, and external cleanup may delete the ownerless
+	// DV/PVC causing data loss
+	if vm != nil && vm.UID != "" {
+		dv.OwnerReferences = append(dv.OwnerReferences, metav1.OwnerReference{
+			APIVersion: virtv1.GroupVersion.String(),
+			Kind:       virtv1.VirtualMachineGroupVersionKind.Kind,
+			Name:       vm.Name,
+			UID:        vm.UID,
+		})
+	}
 	return dv
 }
 
@@ -367,7 +391,8 @@ func (t *Task) updateDVTemplate(ctx context.Context, dvt *virtv1.DataVolumeTempl
 		return err
 	}
 
-	targetDV := t.createTargetDV(targetMigPVC, size, apiPVC.Labels, apiPVC.Annotations, ptr.To(cloneSourcePVC))
+	// Pass a nil VM: the DataVolume from a DataVolumeTemplate will already have an owner reference, so no need to add one here.
+	targetDV := t.createTargetDV(nil, targetMigPVC, size, apiPVC.Labels, apiPVC.Annotations, ptr.To(cloneSourcePVC))
 
 	dvt.Spec.Source = targetDV.Spec.Source
 	dvt.Spec.SourceRef = nil
