@@ -41,6 +41,14 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
+// forkliftPlanLabels are bare labels that forklift's Plan controller uses
+// to locate and delete DVs/PVCs during plan cleanup. If these propagate
+// to target DVs, forklift will delete them when the Plan is garbage-collected.
+var forkliftPlanLabels = []string{
+	"plan-name",
+	"plan-namespace",
+}
+
 func (t *Task) canVMStorageMigrate(ctx context.Context, vmName string) (bool, error) {
 	reason, _, err := componenthelpers.ValidateStorageMigrationPossibleForVM(ctx, t.Client, vmName, t.Owner.Namespace)
 	if err != nil {
@@ -182,6 +190,7 @@ func (t *Task) createTargetDV(pvc migrations.VirtualMachineStorageMigrationPlanT
 	targetPvc := pvc.DestinationPVC
 
 	cleanTargetAnnotations(annotations)
+	cleanTargetLabels(labels)
 	var source cdiv1.DataVolumeSource
 	if sourcePVCName != nil && *sourcePVCName != "" {
 		source = cdiv1.DataVolumeSource{
@@ -479,6 +488,12 @@ func (t *Task) getPlanVMByName(vmName string) *migrations.VirtualMachineStorageM
 		}
 	}
 	return nil
+}
+
+func cleanTargetLabels(labels map[string]string) {
+	for _, k := range forkliftPlanLabels {
+		delete(labels, k)
+	}
 }
 
 func cleanTargetAnnotations(annotations map[string]string) {
