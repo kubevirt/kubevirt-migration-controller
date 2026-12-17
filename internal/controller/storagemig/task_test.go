@@ -351,6 +351,63 @@ var _ = Describe("StorageMigration tasks", func() {
 			Expect(migration.Status.RunningMigrations).To(BeEmpty())
 			Expect(migration.Status.CompletedMigrations).To(ContainElement(testutils.TestVMName))
 		})
+
+		It("should not complete migration when VM is shut down and target DVs have blank source from live migration", func() {
+			By("setting up the plan status with ready migrations")
+			plan := &migrations.VirtualMachineStorageMigrationPlan{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: testutils.TestMigPlanName, Namespace: testutils.TestNamespace}, plan)).To(Succeed())
+			plan.Status = *createReadyStorageMigrationPlanStatus(plan)
+			Expect(k8sClient.Status().Update(ctx, plan)).To(Succeed())
+
+			By("setting the migration as running")
+			migration := &migrations.VirtualMachineStorageMigration{}
+			Expect(controllerReconciler.Client.Get(ctx, typeNamespacedName, migration)).To(Succeed())
+			migration.Status.RunningMigrations = []migrations.RunningVirtualMachineMigration{
+				{
+					Name: testutils.TestVMName,
+				},
+			}
+			Expect(k8sClient.Status().Update(ctx, migration)).To(Succeed())
+
+			By("deleting the VMI to simulate VM shutdown")
+			vmi := &virtv1.VirtualMachineInstance{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: testutils.TestVMName, Namespace: testutils.TestNamespace}, vmi)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, vmi)).To(Succeed())
+
+			By("creating a blank-source target DV in Succeeded phase (leftover from live migration)")
+			dv := &cdiv1.DataVolume{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testutils.TestTargetPVCName,
+					Namespace: testutils.TestNamespace,
+				},
+				Spec: cdiv1.DataVolumeSpec{
+					Source: &cdiv1.DataVolumeSource{Blank: &cdiv1.DataVolumeBlankImage{}},
+					Storage: &cdiv1.StorageSpec{
+						Resources: corev1.VolumeResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, dv)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testutils.TestNamespace, Name: testutils.TestTargetPVCName}, dv)).To(Succeed())
+			dv.Status.Phase = cdiv1.Succeeded
+			Expect(k8sClient.Status().Update(ctx, dv)).To(Succeed())
+
+			By("reconciling — the controller should NOT treat this as a completed offline migration")
+			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
+				NamespacedName: typeNamespacedName,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			migration = &migrations.VirtualMachineStorageMigration{}
+			Expect(controllerReconciler.Client.Get(ctx, typeNamespacedName, migration)).To(Succeed())
+			Expect(migration.Status.Phase).To(Equal(migrations.WaitForLiveMigrationToComplete))
+			Expect(migration.Status.RunningMigrations).To(ContainElement(migrations.RunningVirtualMachineMigration{
+				Name:     testutils.TestVMName,
+				Progress: "",
+			}))
+			Expect(migration.Status.CompletedMigrations).To(BeEmpty())
+		})
 	})
 
 	Context("when the phase is CleanupMigrationResources", func() {
