@@ -625,7 +625,7 @@ var _ = Describe("StorageMigration offline completion and getPlanVMByName", func
 		dv := &cdiv1.DataVolume{
 			ObjectMeta: metav1.ObjectMeta{Name: testTargetDV, Namespace: testNamespace},
 			Spec: cdiv1.DataVolumeSpec{
-				Source: &cdiv1.DataVolumeSource{Blank: &cdiv1.DataVolumeBlankImage{}},
+				Source: &cdiv1.DataVolumeSource{PVC: &cdiv1.DataVolumeSourcePVC{Namespace: testNamespace, Name: "source-pvc"}},
 				Storage: &cdiv1.StorageSpec{
 					Resources: corev1.VolumeResourceRequirements{
 						Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
@@ -670,7 +670,7 @@ var _ = Describe("StorageMigration offline completion and getPlanVMByName", func
 		dv := &cdiv1.DataVolume{
 			ObjectMeta: metav1.ObjectMeta{Name: testTargetDV, Namespace: testNamespace},
 			Spec: cdiv1.DataVolumeSpec{
-				Source: &cdiv1.DataVolumeSource{Blank: &cdiv1.DataVolumeBlankImage{}},
+				Source: &cdiv1.DataVolumeSource{PVC: &cdiv1.DataVolumeSourcePVC{Namespace: testNamespace, Name: "source-pvc"}},
 				Storage: &cdiv1.StorageSpec{
 					Resources: corev1.VolumeResourceRequirements{
 						Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
@@ -686,6 +686,48 @@ var _ = Describe("StorageMigration offline completion and getPlanVMByName", func
 		completed, err := t.isOfflineMigrationCompleted(ctx, testVM)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(completed).To(BeTrue())
+	})
+
+	It("isOfflineMigrationCompleted returns false when target DV has blank source", func() {
+		t := &Task{
+			Client: k8sClient,
+			Scheme: k8sClient.Scheme(),
+			Log:    logf.Log.WithName("test"),
+			Owner:  &migrations.VirtualMachineStorageMigration{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace}},
+			Plan: &migrations.VirtualMachineStorageMigrationPlan{
+				Status: migrations.VirtualMachineStorageMigrationPlanStatus{
+					ReadyMigrations: []migrations.VirtualMachineStorageMigrationPlanStatusVirtualMachine{
+						{
+							VirtualMachineStorageMigrationPlanVirtualMachine: migrations.VirtualMachineStorageMigrationPlanVirtualMachine{
+								Name: testVM,
+								TargetMigrationPVCs: []migrations.VirtualMachineStorageMigrationPlanTargetMigrationPVC{
+									{DestinationPVC: migrations.VirtualMachineStorageMigrationPlanDestinationPVC{Name: ptr.To(testTargetDV)}},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		dv := &cdiv1.DataVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: testTargetDV, Namespace: testNamespace},
+			Spec: cdiv1.DataVolumeSpec{
+				Source: &cdiv1.DataVolumeSource{Blank: &cdiv1.DataVolumeBlankImage{}},
+				Storage: &cdiv1.StorageSpec{
+					Resources: corev1.VolumeResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+					},
+				},
+			},
+			Status: cdiv1.DataVolumeStatus{Phase: cdiv1.Succeeded},
+		}
+		Expect(k8sClient.Create(ctx, dv)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testTargetDV}, dv)).To(Succeed())
+		dv.Status.Phase = cdiv1.Succeeded
+		Expect(k8sClient.Status().Update(ctx, dv)).To(Succeed())
+		completed, err := t.isOfflineMigrationCompleted(ctx, testVM)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(completed).To(BeFalse())
 	})
 
 	It("isOfflineMigrationCompleted returns false when plan VM is not found", func() {
