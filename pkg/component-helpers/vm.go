@@ -142,3 +142,12 @@ func HasDVOwnerRef(pvc *corev1.PersistentVolumeClaim) bool {
 	}
 	return false
 }
+
+func HasVMOwnerRef(pvc *corev1.PersistentVolumeClaim) bool {
+	for _, ownerRef := range pvc.OwnerReferences {
+		if ownerRef.Kind == "VirtualMachine" {
+			return true
+		}
+	}
+	return false
+}

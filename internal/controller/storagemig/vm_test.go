@@ -813,6 +813,197 @@ var _ = Describe("StorageMigration DV labels", func() {
 	)
 })
 
+var _ = Describe("StorageMigration target DV ownership", func() {
+	ctx := context.Background()
+
+	AfterEach(func() {
+		CleanupResources(ctx, k8sClient)
+	})
+
+	// A VM with a bare PVC (no DataVolume/DataVolumeTemplate) is storage-migrated. The target DV must be owned by
+	// the VM; otherwise it has no owner at all and external cleanup may delete the ownerless DV/PVC causing data loss.
+	It("should own the target DV by the VM when migrating a bare PVC with no DataVolume", func() {
+		t := &Task{
+			Client: k8sClient,
+			Scheme: k8sClient.Scheme(),
+			Log:    logf.Log.WithName("test"),
+			Owner: &migrations.VirtualMachineStorageMigration{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-migration",
+					Namespace: testNamespace,
+					UID:       types.UID("test-uid-migration"),
+				},
+			},
+			Plan: &migrations.VirtualMachineStorageMigrationPlan{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-plan",
+					Namespace: testNamespace,
+					UID:       types.UID("test-uid-plan"),
+				},
+			},
+		}
+
+		vm := &virtv1.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testVM,
+				Namespace: testNamespace,
+			},
+			Spec: virtv1.VirtualMachineSpec{
+				Template: &virtv1.VirtualMachineInstanceTemplateSpec{
+					Spec: virtv1.VirtualMachineInstanceSpec{
+						Volumes: []virtv1.Volume{
+							{
+								Name: testVolume,
+								VolumeSource: virtv1.VolumeSource{
+									PersistentVolumeClaim: &virtv1.PersistentVolumeClaimVolumeSource{
+										PersistentVolumeClaimVolumeSource: corev1.PersistentVolumeClaimVolumeSource{
+											ClaimName: testSourceDV,
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, vm)).To(Succeed())
+
+		// A bare source PVC owned by the VM (no DataVolume owner reference).
+		sourcePVC := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testSourceDV,
+				Namespace: testNamespace,
+				OwnerReferences: []metav1.OwnerReference{
+					{
+						APIVersion: virtv1.GroupVersion.String(),
+						Kind:       virtv1.VirtualMachineGroupVersionKind.Kind,
+						Name:       vm.Name,
+						UID:        vm.UID,
+					},
+				},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				VolumeMode:  ptr.To(corev1.PersistentVolumeFilesystem),
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("1Gi"),
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, sourcePVC)).To(Succeed())
+
+		planVM := migrations.VirtualMachineStorageMigrationPlanStatusVirtualMachine{
+			VirtualMachineStorageMigrationPlanVirtualMachine: migrations.VirtualMachineStorageMigrationPlanVirtualMachine{
+				Name: testVM,
+				TargetMigrationPVCs: []migrations.VirtualMachineStorageMigrationPlanTargetMigrationPVC{
+					{
+						VolumeName: testVolume,
+						DestinationPVC: migrations.VirtualMachineStorageMigrationPlanDestinationPVC{
+							Name:             ptr.To(testTargetDV),
+							StorageClassName: ptr.To(testStorageClass),
+						},
+					},
+				},
+			},
+			SourcePVCs: []migrations.VirtualMachineStorageMigrationPlanSourcePVC{
+				{
+					VolumeName: testVolume,
+					Name:       testSourceDV,
+					Namespace:  testNamespace,
+				},
+			},
+		}
+		Expect(t.liveMigrateVM(ctx, planVM)).To(Succeed())
+
+		targetDV := &cdiv1.DataVolume{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testTargetDV}, targetDV)).To(Succeed())
+		Expect(targetDV.OwnerReferences).To(ContainElement(SatisfyAll(
+			HaveField("APIVersion", virtv1.GroupVersion.String()),
+			HaveField("Kind", virtv1.VirtualMachineGroupVersionKind.Kind),
+			HaveField("Name", testVM),
+			HaveField("UID", vm.UID),
+		)), "the target DV should be owned by the VM otherwise external cleanup may delete the ownerless DV/PVC causing data loss")
+	})
+
+	// When the source PVC was not VM-owned, the target DV must not be given a VM owner reference: we preserve the
+	// original ownership rather than imposing a new relationship.
+	It("should not own the target DV by the VM when the source PVC was not VM-owned", func() {
+		t := &Task{
+			Client: k8sClient,
+			Scheme: k8sClient.Scheme(),
+			Log:    logf.Log.WithName("test"),
+			Owner: &migrations.VirtualMachineStorageMigration{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-migration", Namespace: testNamespace, UID: types.UID("test-uid-migration")},
+			},
+			Plan: &migrations.VirtualMachineStorageMigrationPlan{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-plan", Namespace: testNamespace, UID: types.UID("test-uid-plan")},
+			},
+		}
+
+		vm := &virtv1.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{Name: testVM, Namespace: testNamespace},
+			Spec: virtv1.VirtualMachineSpec{
+				Template: &virtv1.VirtualMachineInstanceTemplateSpec{
+					Spec: virtv1.VirtualMachineInstanceSpec{
+						Volumes: []virtv1.Volume{
+							{
+								Name: testVolume,
+								VolumeSource: virtv1.VolumeSource{
+									PersistentVolumeClaim: &virtv1.PersistentVolumeClaimVolumeSource{
+										PersistentVolumeClaimVolumeSource: corev1.PersistentVolumeClaimVolumeSource{ClaimName: testSourceDV},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, vm)).To(Succeed())
+
+		// A source PVC with no owner references (not VM-owned).
+		sourcePVC := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: testSourceDV, Namespace: testNamespace},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				VolumeMode:  ptr.To(corev1.PersistentVolumeFilesystem),
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, sourcePVC)).To(Succeed())
+
+		planVM := migrations.VirtualMachineStorageMigrationPlanStatusVirtualMachine{
+			VirtualMachineStorageMigrationPlanVirtualMachine: migrations.VirtualMachineStorageMigrationPlanVirtualMachine{
+				Name: testVM,
+				TargetMigrationPVCs: []migrations.VirtualMachineStorageMigrationPlanTargetMigrationPVC{
+					{
+						VolumeName: testVolume,
+						DestinationPVC: migrations.VirtualMachineStorageMigrationPlanDestinationPVC{
+							Name:             ptr.To(testTargetDV),
+							StorageClassName: ptr.To(testStorageClass),
+						},
+					},
+				},
+			},
+			SourcePVCs: []migrations.VirtualMachineStorageMigrationPlanSourcePVC{
+				{VolumeName: testVolume, Name: testSourceDV, Namespace: testNamespace},
+			},
+		}
+		Expect(t.liveMigrateVM(ctx, planVM)).To(Succeed())
+
+		targetDV := &cdiv1.DataVolume{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testTargetDV}, targetDV)).To(Succeed())
+		Expect(targetDV.OwnerReferences).ToNot(ContainElement(
+			HaveField("Kind", virtv1.VirtualMachineGroupVersionKind.Kind),
+		), "the target DV should not be VM-owned when the source PVC was not VM-owned")
+	})
+})
+
 func createVirtualMachineWithDVTemplate(datavolumeSpec *cdiv1.DataVolumeSpec) *virtv1.VirtualMachine {
 	return &virtv1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1254,11 +1445,19 @@ var _ = Describe("StorageMigration VM patch ordering", func() {
 		// migration window, it will reference the new (not-yet-existing) DV and fail to start,
 		// rather than starting with the old PVCs (which would be data-unsafe).
 
-		// Create source PVC
+		// Create source PVC owned by the VM
 		sourcePVC := &corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      testSourceDV,
 				Namespace: testNamespace,
+				OwnerReferences: []metav1.OwnerReference{
+					{
+						APIVersion: virtv1.GroupVersion.String(),
+						Kind:       virtv1.VirtualMachineGroupVersionKind.Kind,
+						Name:       testVM,
+						UID:        types.UID("test-vm-uid"),
+					},
+				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -1367,6 +1566,13 @@ var _ = Describe("StorageMigration VM patch ordering", func() {
 		// Verify target DV was created
 		targetDV := &cdiv1.DataVolume{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testTargetDV}, targetDV)).To(Succeed())
+
+		// The target DV must be owned by the VM otherwise external cleanup may delete the ownerless DV/PVC causing data loss.
+		Expect(targetDV.OwnerReferences).To(ContainElement(SatisfyAll(
+			HaveField("Kind", virtv1.VirtualMachineGroupVersionKind.Kind),
+			HaveField("Name", testVM),
+			HaveField("UID", vm.UID),
+		)))
 
 		// CRITICAL: Verify UpdateVolumesStrategy is NOT set for offline migration
 		// This prevents the VM from starting until DVs are in Succeeded/WaitForFirstConsumer phase
