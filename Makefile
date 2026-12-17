@@ -141,9 +141,13 @@ test-e2e: manifests generate fmt vet gotestsum ## Run the e2e tests
 	@echo "Running e2e tests gotestsum $(GOTESTSUM)" saving results to $(ARTIFACTS)/junit.functest.xml
 	$(GOTESTSUM) --junitfile $(ARTIFACTS)/junit.functest.xml -- ./test/e2e/ -v -timeout 60m -ginkgo.v --migration-controller-namespace=$(MIGRATION_CONTROLLER_NAMESPACE) --kubectl-path=$(KUBECTL_PATH) --test-kubeconfig=$(KUBECONFIG) --kubeurl=$(KUBEURL) --kubeconfig=$(KUBECONFIG)
 
+GO_VERSION_DOCKERFILE := $(shell sed -n 's/.*builder:v\([0-9.]*\).*/\1/p' Dockerfile)
+
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
-	$(GOLANGCI_LINT) run
+	@echo "$(GO_VERSION_DOCKERFILE)" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$$' || \
+		{ echo "ERROR: failed to parse Go version from Dockerfile (got '$(GO_VERSION_DOCKERFILE)')"; exit 1; }
+	GOTOOLCHAIN=go$(GO_VERSION_DOCKERFILE) $(GOLANGCI_LINT) run
 
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
