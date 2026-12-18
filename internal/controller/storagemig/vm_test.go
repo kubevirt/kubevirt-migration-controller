@@ -981,7 +981,7 @@ var _ = Describe("StorageMigration DV Size Determination", func() {
 	)
 })
 
-var _ = Describe("StorageMigration target DV annotations", func() {
+var _ = Describe("StorageMigration target DV annotations and labels", func() {
 	var (
 		t *Task
 	)
@@ -1012,7 +1012,7 @@ var _ = Describe("StorageMigration target DV annotations", func() {
 		CleanupResources(ctx, k8sClient)
 	})
 
-	It("should remove annotations indicating the PVC is bound or provisioned", func() {
+	It("should remove problematic annotations and labels from the target DV", func() {
 		dvSpec := &cdiv1.DataVolumeSpec{
 			Source: &cdiv1.DataVolumeSource{Snapshot: &cdiv1.DataVolumeSourceSnapshot{}},
 			Storage: &cdiv1.StorageSpec{
@@ -1038,6 +1038,11 @@ var _ = Describe("StorageMigration target DV annotations", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      testSourceDV,
 				Namespace: testNamespace,
+				Labels: map[string]string{
+					"plan-name":      "my-forklift-plan",
+					"plan-namespace": "forklift-ns",
+					"keep-me":        "yes",
+				},
 				Annotations: map[string]string{
 					"pv.kubernetes.io/bind-completed":               "true",
 					"volume.beta.kubernetes.io/storage-provisioner": "provisioner-name",
@@ -1101,6 +1106,9 @@ var _ = Describe("StorageMigration target DV annotations", func() {
 		Expect(targetDV.Annotations).ToNot(HaveKey("cdi.kubevirt.io/pruned-annotation"))
 		Expect(targetDV.Annotations).ToNot(HaveKey("k8s.io/CloneRequest"))
 		Expect(targetDV.Annotations).ToNot(HaveKey("k8s.io/CloneOf"))
+		Expect(targetDV.Labels).ToNot(HaveKey("plan-name"))
+		Expect(targetDV.Labels).ToNot(HaveKey("plan-namespace"))
+		Expect(targetDV.Labels).To(HaveKeyWithValue("keep-me", "yes"))
 	})
 })
 
