@@ -454,7 +454,9 @@ func (t *Task) refreshCompletedVirtualMachines(ctx context.Context) (bool, error
 	return false, nil
 }
 
-// isOfflineMigrationCompleted returns true when all target DataVolumes for the VM have phase Succeeded or WaitForFirstConsumer.
+// isOfflineMigrationCompleted returns true when all target DataVolumes for the VM have a PVC clone source
+// and have phase Succeeded or WaitForFirstConsumer. DVs with a blank source (created for live migration)
+// are not considered valid offline migration DVs.
 func (t *Task) isOfflineMigrationCompleted(ctx context.Context, vmName string) (bool, error) {
 	planVM := t.getPlanVMByName(vmName)
 	if planVM == nil {
@@ -467,6 +469,9 @@ func (t *Task) isOfflineMigrationCompleted(ctx context.Context, vmName string) (
 				return false, nil
 			}
 			return false, err
+		}
+		if dv.Spec.Source == nil || dv.Spec.Source.PVC == nil {
+			return false, nil
 		}
 		if dv.Status.Phase != cdiv1.Succeeded && dv.Status.Phase != cdiv1.WaitForFirstConsumer {
 			return false, nil
